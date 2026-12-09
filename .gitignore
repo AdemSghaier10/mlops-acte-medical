@@ -3,3 +3,7 @@ __pycache__/
 .pytest_cache/
 model.joblib
 *Zone.Identifier
+mlflow.db
+mlruns/
+mlartifacts/
+*.tar.gz

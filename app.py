@@ -98,3 +98,54 @@ def predict(patient: Patient):
             else "Pas d'acte médical prévu"
         ),
     )
+
+
+# --- Perspective : réentraînement via l'API ---------------------------------
+
+DATA_PATH = Path("diabetic_data.csv")
+
+
+class RetrainParams(BaseModel):
+    """Hyperparamètres XGBoost (par défaut : les meilleurs trouvés dans le notebook)."""
+
+    n_estimators: int = Field(600, ge=10, le=2000, description="Nombre d'arbres")
+    learning_rate: float = Field(0.03, gt=0, le=1, description="Taille de chaque correction")
+    max_depth: int = Field(5, ge=1, le=15, description="Profondeur de chaque arbre")
+    min_child_weight: float = Field(10, ge=0, description="Patients minimum par feuille")
+    subsample: float = Field(0.8, gt=0, le=1, description="Part des patients vue par arbre")
+    colsample_bytree: float = Field(0.7, gt=0, le=1, description="Part des variables par arbre")
+
+
+class RetrainResult(BaseModel):
+    """Réponse renvoyée par /retrain."""
+
+    message: str
+    hyperparametres: dict
+    seuil: float
+    metriques: dict
+    mlflow_run_id: str
+
+
+@app.post("/retrain", response_model=RetrainResult)
+def retrain(params: RetrainParams):
+    """Réentraîne le modèle avec les hyperparamètres envoyés, l'évalue et le sauvegarde."""
+    if not DATA_PATH.exists():
+        raise HTTPException(status_code=500, detail=f"Données introuvables ({DATA_PATH})")
+
+    X_train, X_test, y_train, y_test = mp.prepare_data(DATA_PATH)
+    hyperparametres = {**params.model_dump(), "random_state": 42}
+    model = mp.train_model(X_train, y_train, hyperparametres)
+    seuil = mp.find_threshold(model, X_train, y_train)
+    metriques = mp.evaluate_model(model, X_test, y_test, seuil)
+    mp.save_model(model, X_train.columns, seuil, MODEL_PATH)
+    run_id = mp.log_run_mlflow(
+        model, seuil, metriques, X_test.head(5), artifacts=[MODEL_PATH], run_name="api-retrain"
+    )
+
+    return RetrainResult(
+        message=f"Modèle réentraîné et sauvegardé dans {MODEL_PATH}",
+        hyperparametres=hyperparametres,
+        seuil=seuil,
+        metriques={nom: round(float(valeur), 3) for nom, valeur in metriques.items()},
+        mlflow_run_id=run_id,
+    )

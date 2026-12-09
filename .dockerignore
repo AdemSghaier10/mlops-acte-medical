@@ -1,0 +1,11 @@
+venv/
+__pycache__/
+.pytest_cache/
+.git/
+mlruns/
+mlflow.db
+tests/
+*.ipynb
+preuves_atelier4/
+*.zip
+*Zone.Identifier

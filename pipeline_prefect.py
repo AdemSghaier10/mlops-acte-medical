@@ -3,7 +3,9 @@
 import argparse
 import subprocess
 import sys
+import time
 
+import httpx
 from prefect import flow, get_run_logger, task
 from prefect.cache_policies import NO_CACHE
 
@@ -84,6 +86,16 @@ def tache6_evaluer_modele(model, X_test, y_test, threshold):
     return metrics
 
 
+@task(name="7. Suivi MLflow", cache_policy=NO_CACHE)
+def tache7_suivi_mlflow(model, threshold, metrics, X_example):
+    """Enregistre le run dans MLflow : paramètres, métriques, modèle et model.joblib."""
+    run_id = mp.log_run_mlflow(
+        model, threshold, metrics, X_example, artifacts=[MODEL_PATH], run_name="prefect-all"
+    )
+    get_run_logger().info("Run MLflow enregistré : %s (voir http://127.0.0.1:5000)", run_id)
+    return run_id
+
+
 # --- Étape 04 : tâches liées au code ---------------------------------------
 
 
@@ -129,6 +141,68 @@ def tache_lancer_api():
     )
 
 
+@task(name="MLflow. Lancer l'interface")
+def tache_lancer_mlflow_ui():
+    """Lance l'interface MLflow (base SQLite mlflow.db) sur le port 5000. Ctrl+C pour l'arrêter."""
+    # 0.0.0.0 voulu : interface accessible depuis Windows
+    host = "0.0.0.0"  # nosec B104
+    get_run_logger().info("Interface MLflow sur http://127.0.0.1:5000 (Ctrl+C pour arrêter)")
+    subprocess.run(
+        [sys.executable, "-m", "mlflow", "ui", "--backend-store-uri", mp.MLFLOW_TRACKING_URI,
+         "--host", host, "--port", "5000"],
+        check=False,
+    )
+
+
+# --- Atelier 6 : tâches Docker ---------------------------------------------------
+
+DOCKER_IMAGE = "adem_sghaier_4das_i10_mlops"
+DOCKER_HUB_IMAGE = "ademsghaier4/adem_sghaier_4das_i10_mlops:latest"
+CONTAINER_NAME = "api_acte"
+
+
+@task(name="Docker 1. Récupérer le meilleur modèle MLflow")
+def tache_docker_modele_mlflow():
+    """Met dans model.joblib l'artefact du meilleur run MLflow (il sera copié dans l'image)."""
+    best = mp.get_best_model_from_mlflow(MODEL_PATH)
+    get_run_logger().info(
+        "Meilleur run MLflow %s : AUC %.3f, F1 %.3f", best["run_id"][:8], best["auc"], best["f1"]
+    )
+
+
+@task(name="Docker 2. Construire l'image")
+def tache_docker_build():
+    """Construit l'image Docker à partir du Dockerfile."""
+    if run_command(["docker", "build", "-t", DOCKER_IMAGE, "."]) != 0:
+        raise RuntimeError("docker build a échoué")
+
+
+@task(name="Docker 3. Pousser l'image sur Docker Hub")
+def tache_docker_push():
+    """Tague l'image avec le nom Docker Hub puis l'envoie (docker login déjà fait)."""
+    run_command(["docker", "tag", DOCKER_IMAGE, DOCKER_HUB_IMAGE])
+    if run_command(["docker", "push", DOCKER_HUB_IMAGE]) != 0:
+        raise RuntimeError("docker push a échoué : vérifier docker login")
+
+
+@task(name="Docker 4. Lancer le conteneur")
+def tache_docker_run():
+    """Remplace le conteneur api_acte par la nouvelle image et vérifie que l'API répond."""
+    run_command(["docker", "rm", "-f", CONTAINER_NAME])
+    commande = ["docker", "run", "-d", "--name", CONTAINER_NAME, "-p", "8000:8000"]
+    if run_command(commande + [DOCKER_HUB_IMAGE]) != 0:
+        raise RuntimeError("docker run a échoué : le port 8000 est-il déjà utilisé ?")
+    for _ in range(30):
+        try:
+            if httpx.get("http://127.0.0.1:8000/", timeout=2).status_code == 200:
+                get_run_logger().info("API du conteneur en ligne : http://127.0.0.1:8000/docs")
+                return
+        except httpx.HTTPError:
+            pass
+        time.sleep(1)
+    raise RuntimeError("Le conteneur a démarré mais l'API ne répond pas (docker logs api_acte)")
+
+
 # --- 2.2 Les flows -----------------------------------------------------------
 
 
@@ -150,7 +224,9 @@ def flow_all(data_path=DATA_PATH):
     X_train, X_test, y_train, y_test = tache2_preparer_donnees(data_path)
     model, threshold = tache3_entrainer_modele(X_train, y_train)
     tache4_sauvegarder_modele(model, X_train.columns, threshold)
-    return tache6_evaluer_modele(model, X_test, y_test, threshold)
+    metrics = tache6_evaluer_modele(model, X_test, y_test, threshold)
+    tache7_suivi_mlflow(model, threshold, metrics, X_test.head(5))
+    return metrics
 
 
 @flow(name="train")
@@ -176,6 +252,21 @@ def flow_api():
     tache_lancer_api()
 
 
+@flow(name="mlflow")
+def flow_mlflow():
+    """Atelier 5 : lance l'interface MLflow."""
+    tache_lancer_mlflow_ui()
+
+
+@flow(name="cd")
+def flow_cd():
+    """Atelier 6 : déploiement continu (modèle MLflow, image, Docker Hub, conteneur)."""
+    tache_docker_modele_mlflow()
+    tache_docker_build()
+    tache_docker_push()
+    tache_docker_run()
+
+
 # --- 2.3 Le script -----------------------------------------------------------
 
 FLOWS = {
@@ -185,6 +276,8 @@ FLOWS = {
     "entrainement": flow_train,
     "evaluate": flow_evaluate,
     "api": flow_api,
+    "mlflow": flow_mlflow,
+    "cd": flow_cd,
 }
 
 if __name__ == "__main__":

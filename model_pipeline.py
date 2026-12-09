@@ -5,7 +5,12 @@ Cible   : acte = 1 si num_procedures >= 1, sinon 0 (classification binaire).
 Modèle  : XGBoost avec les réglages trouvés par GridSearchCV dans le notebook.
 """
 
+import shutil
+import tempfile
+
 import joblib
+import mlflow
+import mlflow.xgboost
 import numpy as np
 import pandas as pd
 from sklearn.metrics import (
@@ -252,3 +257,55 @@ def find_threshold(model, X_train, y_train):
     thresholds = np.arange(0.30, 0.71, 0.01)
     scores = [balanced_accuracy_score(y_train, proba >= s) for s in thresholds]
     return round(float(thresholds[np.argmax(scores)]), 2)
+
+
+# --- Atelier 5 : suivi des expériences avec MLflow ---------------------------
+
+MLFLOW_TRACKING_URI = "sqlite:///mlflow.db"
+MLFLOW_EXPERIMENT = "acte_medical_xgboost"
+
+
+def setup_mlflow(tracking_uri=MLFLOW_TRACKING_URI, experiment=MLFLOW_EXPERIMENT):
+    """Configure MLflow : où enregistrer (base SQLite) et dans quelle expérience."""
+    mlflow.set_tracking_uri(tracking_uri)
+    mlflow.set_experiment(experiment)
+
+
+def log_run_mlflow(model, threshold, metrics, X_example=None, artifacts=(), run_name=None):
+    """Enregistre un entraînement dans MLflow : hyperparamètres, seuil, métriques, modèle.
+
+    Returns:
+        str: identifiant du run MLflow
+    """
+    setup_mlflow()
+    with mlflow.start_run(run_name=run_name) as run:
+        for name in BEST_PARAMS:
+            mlflow.log_param(name, model.get_params()[name])
+        mlflow.log_param("threshold", threshold)
+        for name, value in metrics.items():
+            mlflow.log_metric(name, float(value))
+        mlflow.xgboost.log_model(model, name="model", input_example=X_example)
+        for path in artifacts:
+            mlflow.log_artifact(str(path))
+    return run.info.run_id
+
+
+def get_best_model_from_mlflow(dest="model.joblib"):
+    """Copie dans dest le model.joblib du meilleur run MLflow (AUC, puis F1).
+
+    Returns:
+        dict: run_id, auc et f1 du run choisi
+    """
+    setup_mlflow()
+    best = mlflow.search_runs(
+        experiment_names=[MLFLOW_EXPERIMENT],
+        order_by=["metrics.auc DESC", "metrics.f1 DESC"],
+        max_results=1,
+    )
+    run_id = best.loc[0, "run_id"]
+    with tempfile.TemporaryDirectory() as dossier:
+        path = mlflow.artifacts.download_artifacts(
+            run_id=run_id, artifact_path="model.joblib", dst_path=dossier
+        )
+        shutil.copy(path, dest)
+    return {"run_id": run_id, "auc": best.loc[0, "metrics.auc"], "f1": best.loc[0, "metrics.f1"]}
