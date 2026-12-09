@@ -115,6 +115,20 @@ def tache_tests_unitaires():
         raise RuntimeError("Des tests unitaires ont échoué")
 
 
+# --- Atelier 4 : lancement de l'API --------------------------------------------
+
+
+@task(name="API. Lancer FastAPI")
+def tache_lancer_api():
+    """Lance l'API FastAPI (app.py) avec uvicorn sur le port 8000. Ctrl+C pour l'arrêter."""
+    host = "0.0.0.0"  # nosec B104 - voulu : accessible depuis Windows (et Docker plus tard)
+    get_run_logger().info("API disponible sur http://127.0.0.1:8000/docs (Ctrl+C pour arrêter)")
+    subprocess.run(
+        [sys.executable, "-m", "uvicorn", "app:app", "--host", host, "--port", "8000"],
+        check=False,
+    )
+
+
 # --- 2.2 Les flows -----------------------------------------------------------
 
 
@@ -156,6 +170,12 @@ def flow_evaluate(data_path=DATA_PATH):
     return tache6_evaluer_modele(artifacts["model"], X_test, y_test, artifacts["threshold"])
 
 
+@flow(name="api")
+def flow_api():
+    """Atelier 4 : lance l'API FastAPI."""
+    tache_lancer_api()
+
+
 # --- 2.3 Le script -----------------------------------------------------------
 
 FLOWS = {
@@ -164,6 +184,7 @@ FLOWS = {
     "train": flow_train,
     "entrainement": flow_train,
     "evaluate": flow_evaluate,
+    "api": flow_api,
 }
 
 if __name__ == "__main__":
