@@ -29,6 +29,14 @@ def run_command(command):
 # --- 2.1 Les tâches ----------------------------------------------------------
 
 
+@task(name="0. Récupérer le projet (git pull)")
+def tache0_recuperer_projet():
+    """Récupère la dernière version du projet depuis le repo Git distant (GitHub)."""
+    code = run_command(["git", "pull"])
+    if code != 0:
+        raise RuntimeError("git pull a échoué : vérifier le repo distant et la connexion")
+
+
 @task(name="1. Installer les dépendances")
 def tache1_installer_dependances():
     """Installe les bibliothèques listées dans requirements.txt."""
@@ -122,6 +130,7 @@ def flow_code():
 @flow(name="all")
 def flow_all(data_path=DATA_PATH):
     """Tâche 1, flow code, puis tâches 2-3-4-6."""
+    tache0_recuperer_projet()
     tache1_installer_dependances()
     flow_code()
     X_train, X_test, y_train, y_test = tache2_preparer_donnees(data_path)
